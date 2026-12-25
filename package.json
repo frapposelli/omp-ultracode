@@ -1,0 +1,45 @@
+{
+  "name": "omp-ultracode",
+  "version": "0.1.0",
+  "description": "Inspired by Claude Code's ultracode: keyword/session switch plus a deterministic JavaScript workflow tool that orchestrates subagents (agent/parallel/pipeline/phase/log/budget/workflow, resume journal).",
+  "type": "module",
+  "license": "MIT",
+  "author": "Fabio Rapposelli",
+  "keywords": [
+    "omp",
+    "oh-my-pi",
+    "extension",
+    "ultracode",
+    "workflow",
+    "subagents"
+  ],
+  "omp": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "BUN_BE_BUN=1 omp test/run.ts"
+  },
+  "files": [
+    "index.ts",
+    "host.ts",
+    "runtime.ts",
+    "prompts.ts",
+    "status.ts",
+    "autocomplete.ts",
+    "workflows.ts",
+    "skills/",
+    "test/",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frapposelli/omp-ultracode.git"
+  },
+  "homepage": "https://github.com/frapposelli/omp-ultracode#readme",
+  "bugs": {
+    "url": "https://github.com/frapposelli/omp-ultracode/issues"
+  }
+}
