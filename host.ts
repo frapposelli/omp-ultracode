@@ -82,16 +82,26 @@ function buildToolSession(ctx: ExtensionContext, pi: ExtensionAPI, agents: Agent
 	};
 }
 
-/** Execute one workflow agent() call through omp's structured subagent runtime. */
-export async function runWorkflowAgent(
+/** Outcome of one subagent run: its value (or failure reason) plus the raw usage omp reported. */
+export interface WorkflowAgentOutcome {
+	ok: boolean;
+	value?: unknown;
+	/** Raw omp `Usage` from the settled subagent result; undefined when the run failed before settling. */
+	usage?: unknown;
+	error?: string;
+}
+
+/** Execute one agent() call through omp's structured subagent runtime and keep its usage. */
+export async function runWorkflowAgentDetailed(
 	ctx: ExtensionContext,
 	pi: ExtensionAPI,
 	request: AgentRunRequest,
 	signal: AbortSignal,
-): Promise<unknown> {
-	const agents = [workflowAgentDefinition()];
+	options: { retainArtifacts?: boolean; agentDefinition?: AgentDefinition } = {},
+): Promise<WorkflowAgentOutcome> {
+	const agents = [options.agentDefinition ?? workflowAgentDefinition()];
 	const session = buildToolSession(ctx, pi, agents);
-	const agentName = request.agentType ?? "workflow";
+	const agentName = request.agentType ?? agents[0]?.name ?? "workflow";
 	const id = await reserveStructuredSubagentId(session, { label: request.label ?? `wf-${request.index}` });
 	const execution = await runStructuredSubagent({
 		session,
@@ -106,19 +116,35 @@ export async function runWorkflowAgent(
 		keepAlive: false,
 		enableIrc: false,
 		enableLsp: false,
-		retainArtifacts: true,
+		retainArtifacts: options.retainArtifacts ?? true,
 		signal,
 	});
 	const result = execution.result;
 	const sm = sessionExtras(ctx);
 	sm.recordEvalSubagentOutput?.(result.usage?.output ?? 0);
-	if (result.exitCode !== 0 || result.error || result.aborted) return null;
+	const usage = result.usage;
+	if (result.exitCode !== 0 || result.error || result.aborted) {
+		return { ok: false, usage, error: result.error ?? result.abortReason ?? (result.aborted ? "aborted" : `exit ${result.exitCode}`) };
+	}
 	if (request.schema !== undefined) {
 		const so = result.structuredOutput;
-		if (!so || so.status !== "valid") return null;
-		return so.data ?? null;
+		if (!so || so.status !== "valid") {
+			return { ok: false, usage, error: so?.error ?? "subagent returned no structured output" };
+		}
+		return { ok: true, usage, value: so.data ?? null };
 	}
-	return result.output;
+	return { ok: true, usage, value: result.output };
+}
+
+/** Execute one workflow agent() call through omp's structured subagent runtime. */
+export async function runWorkflowAgent(
+	ctx: ExtensionContext,
+	pi: ExtensionAPI,
+	request: AgentRunRequest,
+	signal: AbortSignal,
+): Promise<unknown> {
+	const outcome = await runWorkflowAgentDetailed(ctx, pi, request, signal);
+	return outcome.ok ? (outcome.value ?? null) : null;
 }
 
 export interface WorkflowRunRecord {

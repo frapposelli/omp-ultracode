@@ -25,6 +25,33 @@ import {
 } from "../runtime.ts";
 import { ULTRACODE_COMMAND_ICON, withUltracodeCommandIcon, withUltracodeIcon } from "../autocomplete.ts";
 import { renderUltracodeChip, wovenLayout } from "../status.ts";
+import {
+	SWARM_DEFAULT_INTERVAL_SECONDS,
+	SWARM_MIN_INTERVAL_SECONDS,
+	aggregateUsage,
+	allSwarmsTotals,
+	buildTriagePrompt,
+	clampInterval,
+	formatCost,
+	formatDuration,
+	formatSwarmList,
+	formatSwarmStats,
+	formatTokens,
+	normalizeRepo,
+	parseGhIssues,
+	parseIntervalText,
+	parseSwarmState,
+	readSwarmState,
+	renderSwarmChip,
+	resolveSwarm,
+	selectNewIssues,
+	swarmIdFor,
+	swarmTotals,
+	snapshotUsage,
+	writeSwarmState,
+	type GhIssue,
+	type SwarmRecord,
+} from "../swarm.ts";
 
 const tests: Array<[string, () => void | Promise<void>]> = [];
 const test = (name: string, fn: () => void | Promise<void>) => tests.push([name, fn]);
@@ -404,6 +431,264 @@ test("autocomplete icon: provider proxy patches sync and async paths, delegates 
 	assert.equal(asyncResult.items[0]?.icon, ULTRACODE_COMMAND_ICON);
 	assert.deepEqual(wrapped.applyCompletion(["x"]), { lines: ["x"], cursorLine: 0, cursorCol: 0 });
 	assert.equal(wrapped.shouldTriggerFileCompletion(), true);
+});
+
+// ── swarm ──────────────────────────────────────────────────────────────────────────────────────
+
+test("swarm: normalizeRepo accepts slugs and URLs, rejects garbage", () => {
+	assert.equal(normalizeRepo("frapposelli/omp-ultracode"), "frapposelli/omp-ultracode");
+	assert.equal(normalizeRepo("https://github.com/frapposelli/omp-ultracode"), "frapposelli/omp-ultracode");
+	assert.equal(normalizeRepo("https://github.com/frapposelli/omp-ultracode.git"), "frapposelli/omp-ultracode");
+	assert.equal(normalizeRepo("github.com/a/b/"), "a/b");
+	assert.equal(normalizeRepo("a/b/c"), undefined);
+	assert.equal(normalizeRepo("not a repo"), undefined);
+	assert.equal(normalizeRepo(""), undefined);
+	assert.equal(swarmIdFor("Frapposelli/Omp-Ultracode"), "sw_frapposelli-omp-ultracode");
+});
+
+test("swarm: interval parsing/clamping", () => {
+	assert.equal(parseIntervalText("60"), 60);
+	assert.equal(parseIntervalText("5m"), 300);
+	assert.equal(parseIntervalText("2h"), 7200);
+	assert.equal(parseIntervalText("15s"), 15);
+	assert.equal(parseIntervalText("nope"), undefined);
+	assert.equal(clampInterval(undefined), SWARM_DEFAULT_INTERVAL_SECONDS);
+	assert.equal(clampInterval(1), SWARM_MIN_INTERVAL_SECONDS);
+	assert.equal(clampInterval(999999), 86_400);
+});
+
+test("swarm: parseGhIssues reads number/title/body/labels/author/url and skips malformed", () => {
+	const issues = parseGhIssues(
+		JSON.stringify([
+			{ number: 7, title: "Crash on start", body: "stack", labels: [{ name: "bug" }, "triage"], author: { login: "alice" }, url: "https://github.com/o/r/issues/7", createdAt: "2026-01-01T00:00:00Z" },
+			{ number: 3, title: "Docs", body: null, labels: [], author: "bob" },
+			{ title: "missing number" },
+			"garbage",
+		]),
+	);
+	assert.equal(issues.length, 2);
+	assert.deepEqual(issues[0], {
+		number: 7,
+		title: "Crash on start",
+		body: "stack",
+		labels: ["bug", "triage"],
+		author: "alice",
+		url: "https://github.com/o/r/issues/7",
+		createdAt: "2026-01-01T00:00:00Z",
+	});
+	assert.equal(issues[1].body, "");
+	assert.equal(issues[1].author, "bob");
+	assert.throws(() => parseGhIssues("not json"), /invalid JSON/);
+	assert.throws(() => parseGhIssues("{}"), /non-array/);
+});
+
+test("swarm: selectNewIssues skips seen, sorts by number, caps at limit", () => {
+	const mk = (n: number): GhIssue => ({ number: n, title: `t${n}`, body: "", labels: [] });
+	const issues = [mk(5), mk(2), mk(9), mk(1), mk(7)];
+	assert.deepEqual(selectNewIssues(issues, new Set([1, 9]), 2).map(i => i.number), [2, 5]);
+	assert.deepEqual(selectNewIssues(issues, new Set([1, 2, 5, 7, 9]), 5), []);
+	assert.deepEqual(selectNewIssues([], new Set(), 5), []);
+});
+
+test("swarm: snapshotUsage normalizes omp Usage and rejects junk", () => {
+	const u = snapshotUsage({ input: 100, output: 40, cacheRead: 20, cacheWrite: 5, totalTokens: 165, cost: { total: 0.125 } });
+	assert.deepEqual(u, { input: 100, output: 40, cacheRead: 20, cacheWrite: 5, totalTokens: 165, costUsd: 0.125 });
+	// Missing totalTokens derives it; missing cost is zero.
+	assert.deepEqual(snapshotUsage({ input: 1, output: 2 }), { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, costUsd: 0 });
+	assert.equal(snapshotUsage(undefined), undefined);
+	assert.equal(snapshotUsage("x"), undefined);
+});
+
+test("swarm: persistence round-trips, drops malformed records, tolerates missing/corrupt file", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-ultracode-swarm-"));
+	try {
+		assert.deepEqual(readSwarmState(dir), { version: 1, swarms: [] });
+		const swarm: SwarmRecord = {
+			id: "sw_foo-bar",
+			repo: "foo/bar",
+			intervalSeconds: 120,
+			limit: 3,
+			status: "running",
+			createdAt: 1000,
+			polls: 2,
+			seen: [1, 2],
+			triage: [
+				{
+					issueNumber: 1,
+					title: "First",
+					status: "triaged",
+					startedAt: 100,
+					endedAt: 400,
+					summary: "s",
+					priority: "P2",
+					labels: ["bug"],
+					duplicate: false,
+					nextStep: "fix it",
+					usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 0, totalTokens: 60, costUsd: 0 },
+				},
+				{ issueNumber: 2, title: "Second", status: "failed", startedAt: 500, endedAt: 600, error: "boom" },
+			],
+		};
+		writeSwarmState(dir, { version: 1, swarms: [swarm] });
+		const loaded = readSwarmState(dir);
+		assert.equal(loaded.swarms.length, 1);
+		assert.deepEqual(loaded.swarms[0], swarm);
+		// Corrupt JSON yields empty state, not a throw.
+		fs.writeFileSync(path.join(dir, "swarms.json"), "{oops");
+		assert.deepEqual(readSwarmState(dir), { version: 1, swarms: [] });
+		// Malformed records are dropped, good ones kept.
+		const parsed = parseSwarmState({ version: 1, swarms: [{ id: "sw_x", repo: "x/y" }, { id: 5 }, "nope", { id: "sw_z", repo: "z/w", status: "weird", intervalSeconds: "x", triage: [{ nope: true }] }] });
+		assert.equal(parsed.swarms.length, 2);
+		assert.equal(parsed.swarms[0].status, "stopped");
+		assert.equal(parsed.swarms[1].status, "stopped");
+		assert.equal(parsed.swarms[1].intervalSeconds, SWARM_DEFAULT_INTERVAL_SECONDS);
+		assert.deepEqual(parsed.swarms[1].triage, []);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("swarm: usage aggregation rolls up triage records and swarms", () => {
+	const swarm: SwarmRecord = {
+		id: "sw_a-b",
+		repo: "a/b",
+		intervalSeconds: 60,
+		limit: 5,
+		status: "running",
+		createdAt: 1,
+		polls: 1,
+		seen: [1, 2, 3],
+		triage: [
+			{ issueNumber: 1, title: "x", status: "triaged", startedAt: 0, endedAt: 1000, usage: { input: 100, output: 50, cacheRead: 10, cacheWrite: 0, totalTokens: 160, costUsd: 0.01 } },
+			{ issueNumber: 2, title: "y", status: "failed", startedAt: 0, endedAt: 500, usage: { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 25, costUsd: 0.002 } },
+			{ issueNumber: 3, title: "z", status: "triaged", startedAt: 0, endedAt: 3000 },
+		],
+	};
+	const totals = swarmTotals(swarm);
+	assert.equal(totals.triaged, 2);
+	assert.equal(totals.failed, 1);
+	assert.equal(totals.agents, 2);
+	assert.equal(totals.totalTokens, 185);
+	assert.equal(totals.input, 120);
+	assert.equal(totals.costUsd, 0.012);
+	assert.equal(totals.avgDurationMs, 2000); // (1000 + 3000) / 2 over triaged records
+	assert.equal(aggregateUsage(swarm.triage).agents, 2);
+	const all = allSwarmsTotals([swarm, { ...swarm, id: "sw_c-d", status: "stopped" }]);
+	assert.equal(all.triaged, 4);
+	assert.equal(all.totalTokens, 370);
+	assert.equal(all.running, true);
+});
+
+test("swarm: chip is purple while running, gray when stopped, cleared with no swarms", () => {
+	const theme = {
+		fg: (token: string, text: string) => `<${token}>${text}`,
+		palette: (slot: number, text: string) => `<p${slot}>${text}`,
+	};
+	const mk = (status: SwarmRecord["status"]): SwarmRecord => ({
+		id: "sw_a-b",
+		repo: "a/b",
+		intervalSeconds: 60,
+		limit: 5,
+		status,
+		createdAt: 1,
+		polls: 1,
+		seen: [1],
+		triage: [{ issueNumber: 1, title: "x", status: "triaged", startedAt: 0, endedAt: 900, usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, costUsd: 0 } }],
+	});
+	const running = renderSwarmChip(theme, [mk("running")]);
+	assert.match(running ?? "", /^<p5>.*swarm 1▶.*1✓.*150 tok.*$/);
+	const stopped = renderSwarmChip(theme, [mk("stopped")]);
+	assert.match(stopped ?? "", /^<dim>.*swarm 0▶.*1✓.*$/);
+	assert.equal(renderSwarmChip(theme, []), undefined);
+	assert.equal(renderSwarmChip(undefined, [mk("running")]), "swarm 1▶ 1✓ 150 tok");
+});
+
+test("swarm: formatters for tokens, cost, duration, list and stats", () => {
+	assert.equal(formatTokens(0), "0");
+	assert.equal(formatTokens(999), "999");
+	assert.equal(formatTokens(1500), "1.5k");
+	assert.equal(formatTokens(2_000_000), "2M");
+	assert.equal(formatCost(0, 0), "$0");
+	assert.equal(formatCost(0, 1500), "$0 (unpriced model)");
+	assert.equal(formatCost(0.0123, 1500), "$0.0123");
+	assert.equal(formatCost(1.5, 100), "$1.50");
+	assert.equal(formatDuration(500), "500ms");
+	assert.equal(formatDuration(1500), "1.5s");
+	assert.equal(formatDuration(130_000), "2m10s");
+	assert.match(formatSwarmList([]), /No swarms/);
+	const swarm: SwarmRecord = { id: "sw_a-b", repo: "a/b", intervalSeconds: 60, limit: 5, status: "running", createdAt: 1, polls: 2, seen: [1], triage: [{ issueNumber: 1, title: "Crash", status: "triaged", startedAt: 0, endedAt: 1500, priority: "P1", summary: "It crashes", labels: ["bug"], nextStep: "Fix it", usage: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 30, costUsd: 0 } }] };
+	assert.match(formatSwarmList([swarm]), /sw_a-b.*a\/b.*running.*polls 2.*1✓.*30 tok/);
+	const stats = formatSwarmStats([swarm]);
+	assert.match(stats, /sw_a-b — a\/b — running/);
+	assert.match(stats, /#1 ✓ P1 Crash — 30 tok/);
+	assert.match(stats, /labels: bug/);
+	assert.match(stats, /next: Fix it/);
+	assert.match(stats, /It crashes/);
+	assert.match(stats, /avg 1\.5s/);
+	assert.match(stats, /\$0 \(unpriced model\)/);
+	assert.match(formatSwarmStats([swarm], "missing"), /No swarm "missing"/);
+});
+
+test("swarm: resolveSwarm matches id, repo and prefix; triage prompt includes issue and read-only rule", () => {
+	const swarms: SwarmRecord[] = [
+		{ id: "sw_foo-bar", repo: "foo/bar", intervalSeconds: 60, limit: 5, status: "running", createdAt: 1, polls: 0, seen: [], triage: [] },
+		{ id: "sw_foo-baz", repo: "foo/baz", intervalSeconds: 60, limit: 5, status: "running", createdAt: 1, polls: 0, seen: [], triage: [] },
+	];
+	assert.equal(resolveSwarm(swarms, "sw_foo-bar")?.repo, "foo/bar");
+	assert.equal(resolveSwarm(swarms, "https://github.com/foo/baz")?.id, "sw_foo-baz");
+	assert.equal(resolveSwarm(swarms, "sw_foo")?.id, "sw_foo-bar");
+	assert.equal(resolveSwarm(swarms, "nope"), undefined);
+	const prompt = buildTriagePrompt(
+		{ number: 12, title: "Login fails", body: "steps".repeat(3000), labels: ["bug"], author: "alice", url: "https://github.com/a/b/issues/12" },
+		"a/b",
+		"focus on security",
+	);
+	assert.match(prompt, /Triage GitHub issue #12 in a\/b/);
+	assert.match(prompt, /Title: Login fails/);
+	assert.match(prompt, /Author: alice/);
+	assert.match(prompt, /Labels: bug/);
+	assert.match(prompt, /Do NOT modify files, and do NOT post comments/);
+	assert.match(prompt, /Maintainer guidance: focus on security/);
+	assert.match(prompt, /truncated, 15000 chars total/);
+});
+
+test("swarm: controller stop/remove/list with a fake session", async () => {
+	const { SwarmController } = await import("../swarm-control.ts");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-ultracode-swarmctl-"));
+	const prev = process.env.OMP_ULTRACODE_STATE;
+	process.env.OMP_ULTRACODE_STATE = dir;
+	try {
+		const chips: Array<string | undefined> = [];
+		const fakePi = { sendMessage: () => {}, exec: async () => ({ stdout: "[]", stderr: "", code: 0, killed: false }) };
+		const controller = new SwarmController({ pi: fakePi as never, setChip: text => chips.push(text) });
+		const fakeCtx = {
+			agent: { kind: "main", id: "main", name: "main", depth: 0 },
+			cwd: dir,
+			ui: { theme: undefined, setStatus: () => {} },
+			sessionManager: { getSessionId: () => "sess-1" },
+			startAsyncJob: () => "job-1",
+			startAsyncJobCalls: 0,
+		} as never;
+		controller.noteContext(fakeCtx);
+		assert.match(controller.list(), /No swarms/);
+		// No startAsyncJob path when session has none.
+		const noJobCtx = { ...(fakeCtx as object), startAsyncJob: undefined } as never;
+		const controller2 = new SwarmController({ pi: fakePi as never, setChip: () => {} });
+		controller2.noteContext(noJobCtx);
+		const started = controller2.start("foo/bar");
+		assert.match(started, /Swarm sw_foo-bar watching foo\/bar/);
+		assert.match(controller2.list(), /sw_foo-bar.*foo\/bar.*stopped.*async jobs unavailable/);
+		assert.match(controller2.remove("foo/bar"), /Removed swarm sw_foo-bar/);
+		assert.match(controller.stop("nothing"), /No swarm "nothing"/);
+		assert.match(controller.start("not a repo"), /Not a GitHub repository/);
+		assert.match(controller.stats(), /No swarms/);
+		// Stop all on empty list.
+		assert.match(controller.stop("all"), /No swarm "all"/);
+	} finally {
+		if (prev === undefined) delete process.env.OMP_ULTRACODE_STATE;
+		else process.env.OMP_ULTRACODE_STATE = prev;
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 // ── runner ─────────────────────────────────────────────────────────────────────────────────────

@@ -28,6 +28,8 @@ import {
 } from "./runtime.ts";
 import { withUltracodeCommandIcon } from "./autocomplete.ts";
 import { renderUltracodeChip, weaveStatusSegment } from "./status.ts";
+import { SwarmController, formatSwarmUsage } from "./swarm-control.ts";
+import { parseIntervalText } from "./swarm.ts";
 import { loadSavedWorkflowScript } from "./workflows.ts";
 
 const STATE_ENTRY = "ultracode.state";
@@ -77,6 +79,20 @@ export default async function ultracode(pi: ExtensionAPI): Promise<void> {
 	});
 	const z = pi.zod;
 	const registry = new RunRegistry();
+	// The controller needs a fresh context to call setStatus; tracked on session events and commands.
+	let swarmContext: ExtensionContext | undefined;
+	const swarm = new SwarmController({
+		pi,
+		setChip: text => {
+			const ctx = swarmContext;
+			if (ctx) ctx.ui.setStatus("ultracode:swarm", text);
+		},
+	});
+	const trackSwarmContext = (ctx: ExtensionContext): void => {
+		if (ctx.agent?.kind !== "main") return;
+		swarmContext = ctx;
+		swarm.noteContext(ctx);
+	};
 	const currentState = (ctx: ExtensionContext): UltracodeState =>
 		projectState(ctx.sessionManager.getBranch() as unknown as Array<{ type?: string; customType?: string; data?: unknown }>);
 
@@ -95,10 +111,18 @@ export default async function ultracode(pi: ExtensionAPI): Promise<void> {
 	pi.on("session_start", async (_event, ctx) => {
 		const state = currentState(ctx);
 		updateStatus(ctx, state.enabled);
+		trackSwarmContext(ctx);
+		swarm.onSessionStart(ctx);
+	});
+
+	pi.on("session_shutdown", async () => {
+		swarm.onSessionShutdown();
 	});
 
 	pi.on("session_switch", async (_event, ctx) => {
 		updateStatus(ctx, currentState(ctx).enabled);
+		trackSwarmContext(ctx);
+		swarm.onSessionStart(ctx);
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -150,6 +174,87 @@ export default async function ultracode(pi: ExtensionAPI): Promise<void> {
 				return;
 			}
 			ctx.ui.notify(`Unknown /ultracode option "${verb}". Usage: /ultracode [on|off|status]`, "error");
+		},
+	});
+
+	pi.registerCommand("swarm", {
+		description: "Persistent GitHub issue swarm: poll a repo's issues and triage new ones in the background",
+		getArgumentCompletions: prefix => {
+			const verbs = ["start", "list", "stats", "stop", "remove", "poll", "help"];
+			const filter = prefix.trim().toLowerCase();
+			const repos = swarm.swarms.map(s => s.repo);
+			return [...verbs, ...repos].filter(o => o.startsWith(filter)).map(o => ({ value: o, label: o }));
+		},
+		handler: async (args, ctx) => {
+			trackSwarmContext(ctx);
+			const parts = args.trim().split(/\s+/).filter(Boolean);
+			const verb = (parts[0] ?? "list").toLowerCase();
+			try {
+				if (verb === "help" || verb === "-h" || verb === "--help") {
+					ctx.ui.notify(formatSwarmUsage(), "info");
+					return;
+				}
+				if (verb === "list") {
+					ctx.ui.notify(swarm.list(), "info");
+					return;
+				}
+				if (verb === "stats") {
+					ctx.ui.notify(swarm.stats(parts.slice(1).join(" ").trim() || undefined), "info");
+					return;
+				}
+				if (verb === "stop") {
+					const id = parts.slice(1).join(" ").trim();
+					ctx.ui.notify(id ? swarm.stop(id) : formatSwarmUsage(), id ? "info" : "error");
+					return;
+				}
+				if (verb === "remove") {
+					const id = parts.slice(1).join(" ").trim();
+					ctx.ui.notify(id ? swarm.remove(id) : formatSwarmUsage(), id ? "info" : "error");
+					return;
+				}
+				if (verb === "poll") {
+					const id = parts.slice(1).join(" ").trim();
+					if (!id) {
+						ctx.ui.notify(formatSwarmUsage(), "error");
+						return;
+					}
+					ctx.ui.notify(await swarm.pollNow(id), "info");
+					return;
+				}
+				if (verb === "start") {
+					const repoArg = parts[1];
+					if (!repoArg) {
+						ctx.ui.notify(formatSwarmUsage(), "error");
+						return;
+					}
+					let interval: number | undefined;
+					let limit: number | undefined;
+					let guidance: string | undefined;
+					for (let i = 2; i < parts.length; i++) {
+						const token = parts[i];
+						if (token === "--limit" || token === "--max") {
+							limit = Number(parts[++i]);
+						} else if (token === "--guidance") {
+							guidance = parts.slice(i + 1).join(" ");
+							break;
+						} else if (interval === undefined) {
+							interval = parseIntervalText(token);
+						}
+					}
+					ctx.ui.notify(
+						swarm.start(repoArg, {
+							interval,
+							limit: Number.isFinite(limit) ? limit : undefined,
+							guidance,
+						}),
+						"info",
+					);
+					return;
+				}
+				ctx.ui.notify(`Unknown /swarm option "${verb}".\n${formatSwarmUsage()}`, "error");
+			} catch (err) {
+				ctx.ui.notify(`/swarm failed: ${(err as Error).message}`, "error");
+			}
 		},
 	});
 
@@ -211,6 +316,61 @@ export default async function ultracode(pi: ExtensionAPI): Promise<void> {
 				return;
 			}
 			ctx.ui.notify(WORKFLOW_USAGE, "info");
+		},
+	});
+
+	// ── the swarm tool ───────────────────────────────────────────────────────────────────────
+
+	pi.registerTool({
+		name: "swarm",
+		label: "Swarm",
+		description: `Manage persistent GitHub issue swarms. A swarm polls open issues for a repository in the background and triages each new issue with a read-only subagent; results arrive in the transcript, and tokens/cost are tracked per issue and in the status line. Actions: start (repo required; interval, limit, guidance optional), list, stats (id optional), stop (id or "all"), remove (id), poll (id; synchronous one-off poll).`,
+		approval: "exec",
+		strict: false,
+		loadMode: "essential",
+		parameters: z.object({
+			action: z.enum(["start", "list", "stats", "stop", "remove", "poll"]).describe("What to do."),
+			repo: z.string().optional().describe("owner/repo or github.com URL (start)."),
+			id: z.string().optional().describe("Swarm id or owner/repo (stats, stop, remove, poll; \"all\" for stop)."),
+			interval: z.string().optional().describe("Poll interval for start: e.g. 60s, 5m, 2h (default 60s)."),
+			limit: z.number().optional().describe("Max new issues triaged per poll (default 5)."),
+			guidance: z.string().optional().describe("Maintainer guidance passed to the triage subagent."),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			trackSwarmContext(ctx);
+			try {
+				let text: string;
+				switch (params.action) {
+					case "start": {
+						const repo = params.repo?.trim();
+						if (!repo) return { content: [{ type: "text", text: "swarm start needs repo: owner/repo" }], isError: true };
+						text = swarm.start(repo, {
+							interval: params.interval !== undefined ? parseIntervalText(params.interval) : undefined,
+							limit: params.limit,
+							guidance: params.guidance,
+						});
+						break;
+					}
+					case "list":
+						text = swarm.list();
+						break;
+					case "stats":
+						text = swarm.stats(params.id?.trim() || undefined);
+						break;
+					case "stop":
+						text = swarm.stop(params.id?.trim() || "");
+						break;
+					case "remove":
+						text = swarm.remove(params.id?.trim() || "");
+						break;
+					case "poll":
+						text = await swarm.pollNow(params.id?.trim() || params.repo?.trim() || "");
+						break;
+				}
+				return { content: [{ type: "text", text }], details: { action: params.action } };
+			} catch (err) {
+				return { content: [{ type: "text", text: `/swarm failed: ${(err as Error).message}` }], isError: true };
+			}
 		},
 	});
 

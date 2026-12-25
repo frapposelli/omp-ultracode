@@ -42,6 +42,16 @@ adversarially, and returns a value — without leaving the session.
   `statusLine` keep their layout.
 - **Octopus command icon** — the `/ultracode` row in the slash-command popup gets its own 🐙 glyph
   instead of the shared extension glyph.
+- **`swarm` tool and `/swarm` command** — a persistent GitHub issue swarm: point it at one
+  repository (`/swarm start owner/repo [interval] [--limit N] [--guidance text]`) and a background
+  job polls the repo's open issues with the `gh` CLI, triages each new issue with a read-only
+  subagent (summary, priority, labels, duplicate flag, next step), and delivers the triage to the
+  transcript. Already-triaged issue numbers are remembered, so each issue is triaged once. State is
+  kept in `~/.local/state/omp-ultracode/swarms.json` (override: `OMP_ULTRACODE_STATE`); a running
+  swarm resumes polling when a new session starts. `/swarm list|stats|stop|remove|poll`, and the
+  same actions through the `swarm` tool. Token usage of every triage subagent is recorded per
+  issue; `/swarm stats` shows tokens in/out/cache, duration, and cost, and a second status-line
+  chip (`swarm N▶ M✓ X tok`) stays inline in the bar's `status` segment next to the `ultracode` chip.
 - **`workflow-authoring` skill** — the script API reference, limits, quality patterns, Ultracode
   section, and a worked example, bundled under `skills/workflow-authoring/`.
 
@@ -98,6 +108,23 @@ disabledExtensions:
 `name` resolves from `.omp/workflows/`, `.claude/workflows/`, or `<agent-dir>/workflows/`. `args` is
 exposed verbatim to the script. `script` (or the file) must be plain JavaScript, not TypeScript.
 
+`swarm({ action, repo?, id?, interval?, limit?, guidance? })` — `action` is one of `start`, `list`,
+`stats`, `stop`, `remove`, `poll`. Same operations as `/swarm`.
+
+## Swarm cost and stats
+
+`/swarm stats [id|owner/repo]` (or `swarm({ action: "stats" })`) reports per swarm:
+
+- polls, triaged / failed counts, triage agents, average triage duration
+- tokens: total, input, output, cache read, cache write
+- cost: USD when the model defines per-token prices; on a zero-rate custom model the tokens are
+  real but cost reads `$0 (unpriced model)` — add a `cost:` block to the model in `models.yml` to
+  price it
+- per-issue rows: priority, title, tokens, duration, labels, duplicate flag, summary, next step
+
+The swarm chip in the status line shows running swarms, triaged count and total tokens; it is
+purple while any swarm runs and gray when all are stopped.
+
 ## Limits
 
 - Agent concurrency: `min(16, max(2, CPUs - 2))`; excess queue.
@@ -115,6 +142,8 @@ exposed verbatim to the script. `script` (or the file) must be plain JavaScript,
 | `prompts.ts` | Tool description, authoring reference, notices, subagent instruction |
 | `status.ts` | Status-line chip and statusLine `status`-segment weave |
 | `autocomplete.ts` | `/ultracode` popup icon override |
+| `swarm.ts` | Persistent issue-swarm state, persistence, GH parsing, triage prompt, usage stats, chip formatting |
+| `swarm-control.ts` | omp bridge: background poller jobs, `gh` fetching, triage subagent runs, `/swarm` controller |
 | `workflows.ts` | Saved-workflow lookup |
 | `skills/workflow-authoring/` | The workflow-authoring skill |
 | `test/run.ts` | Offline test suite (fake host) |
@@ -128,7 +157,9 @@ BUN_BE_BUN=1 omp test/run.ts
 `bun` is not on the PATH on every machine — `BUN_BE_BUN=1 omp` runs with the Bun embedded in OMP.
 The suite is offline: the workflow host is a fake; covers meta parsing, pipeline/parallel
 semantics, caps, budget gate, nested workflow, resume journal, fingerprints, the status chip and
-weave, and the autocomplete icon override.
+weave, the autocomplete icon override, and the swarm module (repo/interval parsing, GH JSON,
+issue selection, usage roll-up, persistence, chip, formatters, triage prompt, controller
+stop/remove/list).
 
 ## License
 

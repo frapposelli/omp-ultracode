@@ -27,6 +27,15 @@ correct answer — token cost is not a constraint. For multi-phase work run seve
 sequence and read each result before deciding the next phase. Solo only on conversational turns or
 trivial mechanical edits.
 
+## Persistent issue swarms
+
+When ultracode is on, the `swarm` tool (and `/swarm`) can run a persistent poller for a GitHub
+repository's open issues: `swarm({ action: "start", repo: "owner/repo", interval: "5m" })` starts
+a background job that polls with `gh`, triages each new issue once with a read-only subagent
+(summary, priority, labels, duplicate flag, next step), and delivers each triage to the
+transcript. `swarm({ action: "stats" })` shows per-issue tokens, duration and cost;
+`swarm({ action: "stop", id: "all" })` stops polling. No workflow script is required for this.
+
 ## Script shape
 
 Plain JavaScript (not TypeScript), async body, starts with:
