@@ -7,6 +7,54 @@ skill.
 
 An extension for OMP. Nothing here runs on its own — it registers into a live OMP session.
 
+## Quickstart
+
+After install and restart, the `ultracode` chip appears on the status line (gray = off, purple = on).
+Things you can ask for, verbatim:
+
+**Turn ultracode on for the session**
+
+- `/ultracode on` — chip goes purple; every substantive turn defaults to a workflow.
+- One turn only, write `ultracode` in the prompt:
+  > ultracode: audit the payment module for race conditions and verify each finding adversarially
+
+**Run a workflow**
+
+> use a workflow to review every file in src/api for missing input validation; verify each
+> finding with an independent skeptic before reporting
+
+> use a workflow to compare v1.4 and v1.5 of the bundled JS app and list every new endpoint
+
+Resume after a failure or edit:
+
+> resume workflow wf_<runId> — the unchanged prefix replays from the journal
+
+List and inspect runs: `/workflows list`, `/workflows show <runId>`, `/workflows journal <runId>`.
+
+**Persistent GitHub issue swarm**
+
+- `/swarm start owner/repo 5m` — poll open issues every 5 minutes; triage each new issue once in
+  the background, results arrive in the transcript.
+- With options:
+  `/swarm start frapposelli/satisfactory-sandbox-java 60s --limit 1 --guidance focus on build failures`
+- Or just ask:
+  > start a swarm on frapposelli/satisfactory-sandbox-java, poll every 5 minutes, triage new
+  > issues and keep going in the background
+- Watch it: `/swarm list`, `/swarm stats`; stop with `/swarm stop all`.
+
+**Cost and stats of the background triage agents**
+
+- `/swarm stats` — per-issue tokens (in / out / cache read), duration, USD cost, priority,
+  labels, duplicate flag, summary and next step; the `swarm` chip shows `swarm N▶ M✓ X tok`.
+- Or ask:
+  > show me the token cost and stats of the swarm triage agents
+
+**Status line**
+
+- `ultracode` chip: gray off, purple on; `/ultracode status` prints the current state.
+- `swarm` chip appears when swarms exist: running count, triaged count, tokens; purple while any
+  swarm runs, gray when all are stopped.
+
 ## Why
 
 A single agent context is a bottleneck for work that decomposes: audits, migrations, broad
