@@ -45,15 +45,16 @@ List and inspect runs: `/workflows list`, `/workflows show <runId>`, `/workflows
 **Cost and stats of the background triage agents**
 
 - `/swarm stats` — per-issue tokens (in / out / cache read), duration, USD cost, priority,
-  labels, duplicate flag, summary and next step; the `swarm` chip shows `swarm N▶ M✓ X tok`.
+  labels, duplicate flag, summary and next step; while any swarm runs the `swarm` chip shows
+  `swarm N▶ M✓ X tok`, and it is cleared when none does.
 - Or ask:
   > show me the token cost and stats of the swarm triage agents
 
 **Status line**
 
 - `ultracode` chip: gray off, purple on; `/ultracode status` prints the current state.
-- `swarm` chip appears when swarms exist: running count, triaged count, tokens; purple while any
-  swarm runs, gray when all are stopped.
+- `swarm` chip appears only while a swarm is running: running count, triaged count, tokens, purple;
+  it clears when no swarm runs (history stays in `/swarm list` and `/swarm stats`).
 
 ## Why
 
@@ -99,7 +100,7 @@ adversarially, and returns a value — without leaving the session.
   swarm resumes polling when a new session starts. `/swarm list|stats|stop|remove|poll`, and the
   same actions through the `swarm` tool. Token usage of every triage subagent is recorded per
   issue; `/swarm stats` shows tokens in/out/cache, duration, and cost, and a second status-line
-  chip (`swarm N▶ M✓ X tok`) stays inline in the bar's `status` segment next to the `ultracode` chip.
+  chip (`swarm N▶ M✓ X tok`) stays inline in the bar's `status` segment next to the `ultracode` chip while a swarm runs and clears when none does.
 - **`workflow-authoring` skill** — the script API reference, limits, quality patterns, Ultracode
   section, and a worked example, bundled under `skills/workflow-authoring/`.
 
@@ -171,7 +172,8 @@ exposed verbatim to the script. `script` (or the file) must be plain JavaScript,
 - per-issue rows: priority, title, tokens, duration, labels, duplicate flag, summary, next step
 
 The swarm chip in the status line shows running swarms, triaged count and total tokens; it is
-purple while any swarm runs and gray when all are stopped.
+purple while any swarm runs and clears when none does (stopped swarms keep their history in
+`/swarm list` and `/swarm stats`).
 
 ## Limits
 

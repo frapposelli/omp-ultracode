@@ -429,14 +429,14 @@ export function formatCost(costUsd: number, tokens: number): string {
 // ── presentation ───────────────────────────────────────────────────────────────────────────────
 
 /**
- * Status-line chip: running swarms, triaged issues, tokens and cost. Purple (magenta palette slot
- * 5) while any swarm is running, gray (`dim`) when all are stopped; undefined (clears the chip)
- * when no swarm is configured.
+ * Status-line chip: running swarms, triaged issues, tokens and cost, colored purple (magenta
+ * palette slot 5). Undefined — clearing the chip — when no swarm is running: stopped swarms keep
+ * their history in `/swarm list` and `/swarm stats` without occupying the status line.
  */
 export function renderSwarmChip(theme: ChipTheme | undefined, swarms: readonly SwarmRecord[]): string | undefined {
-	if (swarms.length === 0) return undefined;
-	const totals = allSwarmsTotals(swarms);
 	const running = swarms.filter(s => s.status === "running").length;
+	if (running === 0) return undefined;
+	const totals = allSwarmsTotals(swarms);
 	const parts = [`swarm ${running}▶`, `${totals.triaged}✓`];
 	if (totals.failed > 0) parts.push(`${totals.failed}✗`);
 	parts.push(`${formatTokens(totals.totalTokens)} tok`);
@@ -444,11 +444,8 @@ export function renderSwarmChip(theme: ChipTheme | undefined, swarms: readonly S
 	const text = parts.join(" ");
 	if (!theme) return text;
 	try {
-		if (running > 0) {
-			if (typeof theme.palette === "function") return theme.palette(5, text);
-			return theme.fg("thinkingHigh", text);
-		}
-		return theme.fg("dim", text);
+		if (typeof theme.palette === "function") return theme.palette(5, text);
+		return theme.fg("thinkingHigh", text);
 	} catch {
 		return text;
 	}

@@ -579,7 +579,7 @@ test("swarm: usage aggregation rolls up triage records and swarms", () => {
 	assert.equal(all.running, true);
 });
 
-test("swarm: chip is purple while running, gray when stopped, cleared with no swarms", () => {
+test("swarm: chip is purple while running and hidden when nothing runs", () => {
 	const theme = {
 		fg: (token: string, text: string) => `<${token}>${text}`,
 		palette: (slot: number, text: string) => `<p${slot}>${text}`,
@@ -597,10 +597,12 @@ test("swarm: chip is purple while running, gray when stopped, cleared with no sw
 	});
 	const running = renderSwarmChip(theme, [mk("running")]);
 	assert.match(running ?? "", /^<p5>.*swarm 1▶.*1✓.*150 tok.*$/);
-	const stopped = renderSwarmChip(theme, [mk("stopped")]);
-	assert.match(stopped ?? "", /^<dim>.*swarm 0▶.*1✓.*$/);
+	assert.equal(renderSwarmChip(theme, [mk("stopped")]), undefined);
+	assert.equal(renderSwarmChip(theme, [mk("stopped"), mk("stopped")]), undefined);
 	assert.equal(renderSwarmChip(theme, []), undefined);
 	assert.equal(renderSwarmChip(undefined, [mk("running")]), "swarm 1▶ 1✓ 150 tok");
+	// a running swarm keeps the chip even when a stopped one is also recorded
+	assert.match(renderSwarmChip(theme, [mk("stopped"), mk("running")]) ?? "", /^<p5>.*swarm 1▶.*$/);
 });
 
 test("swarm: formatters for tokens, cost, duration, list and stats", () => {
@@ -684,6 +686,18 @@ test("swarm: controller stop/remove/list with a fake session", async () => {
 		assert.match(controller.stats(), /No swarms/);
 		// Stop all on empty list.
 		assert.match(controller.stop("all"), /No swarm "all"/);
+		// Chip appears while running and is cleared (undefined) once the last swarm stops.
+		const chipCalls: Array<string | undefined> = [];
+		const chipController = new SwarmController({
+			pi: fakePi as never,
+			setChip: text => chipCalls.push(text),
+		});
+		const jobCtx = { ...(fakeCtx as object), startAsyncJob: () => "job-2" } as never;
+		chipController.noteContext(jobCtx);
+		chipController.start("bar/baz");
+		assert.equal(chipCalls.at(-1), "swarm 1▶ 0✓ 0 tok");
+		chipController.stop("bar/baz");
+		assert.equal(chipCalls.at(-1), undefined);
 	} finally {
 		if (prev === undefined) delete process.env.OMP_ULTRACODE_STATE;
 		else process.env.OMP_ULTRACODE_STATE = prev;
