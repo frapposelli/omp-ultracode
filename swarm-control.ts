@@ -98,6 +98,18 @@ function readTriageResult(value: unknown): TriageResult | undefined {
 	};
 }
 
+/**
+ * Deliver a triage record to the transcript immediately, without starting a turn.
+ * Idle + default delivery + display:true paints the message now; `deliverAs:"nextTurn"`
+ * would keep it hidden until the next turn consumes it.
+ */
+export function deliverTriageMessage(pi: Pick<ExtensionAPI, "sendMessage">, content: string): void {
+	pi.sendMessage(
+		{ customType: "omp-ultracode.swarm", content, display: true },
+		{ triggerTurn: false },
+	);
+}
+
 /** Channel a triage result into the transcript without starting a turn. */
 function formatTriageMessage(swarm: SwarmRecord, rec: TriageRecord, current: SwarmRecord): string {
 	const totals = swarmTotals(current);
@@ -489,10 +501,7 @@ export class SwarmController {
 			this.refreshChip();
 			report?.(`swarm ${swarm.repo}: #${issue.number} ${rec.status}${rec.priority ? ` ${rec.priority}` : ""}${usage ? ` · ${formatTokens(usage.totalTokens)} tok` : ""}`);
 			try {
-				this.pi.sendMessage(
-					{ customType: "omp-ultracode.swarm", content: formatTriageMessage(swarm, rec, swarm), display: true },
-					{ deliverAs: "nextTurn" },
-				);
+				deliverTriageMessage(this.pi, formatTriageMessage(swarm, rec, swarm));
 			} catch {
 				// A closed session must not break the poll loop.
 			}

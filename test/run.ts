@@ -691,6 +691,18 @@ test("swarm: controller stop/remove/list with a fake session", async () => {
 	}
 });
 
+test("swarm: triage delivery renders immediately (display:true, no nextTurn hiding)", async () => {
+	const { deliverTriageMessage } = await import("../swarm-control.ts");
+	const calls: Array<{ message: unknown; options: unknown }> = [];
+	const pi = { sendMessage: (message: unknown, options: unknown) => calls.push({ message, options }) };
+	deliverTriageMessage(pi as never, "triage body");
+	assert.equal(calls.length, 1);
+	assert.deepEqual(calls[0].message, { customType: "omp-ultracode.swarm", content: "triage body", display: true });
+	const options = calls[0].options as Record<string, unknown>;
+	assert.equal(options.deliverAs, undefined);
+	assert.equal(options.triggerTurn, false);
+});
+
 // ── runner ─────────────────────────────────────────────────────────────────────────────────────
 
 let failed = 0;

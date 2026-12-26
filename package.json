@@ -1,6 +1,6 @@
 {
   "name": "omp-ultracode",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Inspired by Claude Code's ultracode: keyword/session switch plus a deterministic JavaScript workflow tool that orchestrates subagents (agent/parallel/pipeline/phase/log/budget/workflow, resume journal).",
   "type": "module",
   "license": "MIT",
